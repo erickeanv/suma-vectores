@@ -45,33 +45,13 @@
             </button>
         </div>
 
-        <!-- Herramientas de construcción gráfica del estudiante -->
-        <div class="flex flex-wrap items-center gap-1.5">
-            <button id="btnTraceParallels" type="button" disabled
-                class="hidden inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all">
-                <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 3">
-                    <path d="M4 18L9 6h11l-5 12H4z"></path>
-                </svg>
-                <span>Trazar paralelas</span>
-            </button>
-
-            <button id="btnTraceResultant" type="button" disabled
-                class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all">
-                <svg xmlns="http://www.w3.org/2000/svg" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-                    <line x1="5" y1="19" x2="19" y2="5"></line>
-                    <polyline points="11 5 19 5 19 13"></polyline>
-                </svg>
-                <span>Trazar resultante</span>
-            </button>
-
+        <!-- Escala, Transportador, Etiquetas y Resultante -->
+        <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <button id="btnClearDrawings" type="button"
                 class="hidden px-2.5 py-1.5 rounded-xl text-xs font-bold border border-slate-300 bg-white text-slate-600 hover:text-red-700 hover:bg-red-50 transition-all">
                 Borrar trazos
             </button>
-        </div>
 
-        <!-- Escala, Transportador, Etiquetas y Resultante -->
-        <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <select id="scaleSelect" aria-label="Escala gráfica"
                 class="bg-slate-50 border border-slate-300 text-slate-900 text-xs font-bold rounded-xl px-2.5 py-1.5 focus:outline-none focus:ring-2 focus:ring-blue-500">
                 <option value="5">1 cuadro = 5 N</option>
@@ -181,11 +161,10 @@
             nextId: 1,
             forces: [], // { id, mag, angle, tailX_N, tailY_N, color }
 
-            // Herramientas de construcción del estudiante
-            activeTool: null, // null | 'traceParallels' | 'traceResultant'
+            // Construcciones gráficas realizadas directamente por el estudiante
             userParallels: [], // [{ stageIdx, side: 'A' | 'B' }]
             userResultant: null, // { startAnchor, endAnchor }
-            tracePreview: null, // { x1, y1, x2, y2, color, snapped }
+            tracePreview: null, // { kind, x1, y1, x2, y2, color, snapped }
 
             showLabels: true,
             showResultant: false,
@@ -205,8 +184,6 @@
 
         const tabPolygon = document.getElementById('tabPolygon');
         const tabParallelogram = document.getElementById('tabParallelogram');
-        const btnTraceParallels = document.getElementById('btnTraceParallels');
-        const btnTraceResultant = document.getElementById('btnTraceResultant');
         const btnClearDrawings = document.getElementById('btnClearDrawings');
         const scaleSelect = document.getElementById('scaleSelect');
         const btnProtractor = document.getElementById('btnProtractor');
@@ -357,6 +334,46 @@
             };
         }
 
+        // Verifica si TODAS las fuerzas están encadenadas punta-con-cola partiendo desde el centro O(0,0)
+        function getPolygonChainStatus() {
+            const n = state.forces.length;
+            if (n < 2) return { chained: false };
+
+            const visited = new Set();
+
+            function dfs(currX, currY, firstId, lastId) {
+                if (visited.size === n) {
+                    return {
+                        chained: true,
+                        firstForceId: firstId,
+                        lastForceId: lastId,
+                        lastTipPx: { x: currX, y: currY },
+                        isEquilibrium: Math.hypot(currX - state.origin.x, currY - state.origin.y) <= 3.5
+                    };
+                }
+
+                for (let i = 0; i < n; i++) {
+                    if (visited.has(i)) continue;
+                    const tail = forceTailPx(state.forces[i]);
+                    if (Math.hypot(tail.x - currX, tail.y - currY) <= 2.5) {
+                        visited.add(i);
+                        const tip = forceTipPx(state.forces[i]);
+                        const res = dfs(
+                            tip.x,
+                            tip.y,
+                            firstId === null ? state.forces[i].id : firstId,
+                            state.forces[i].id
+                        );
+                        if (res.chained) return res;
+                        visited.delete(i);
+                    }
+                }
+                return { chained: false };
+            }
+
+            return dfs(state.origin.x, state.origin.y, null, null);
+        }
+
         // =====================================================================
         // ETAPAS DEL PARALELOGRAMO Y ANCLAJES DINÁMICOS DE TRAZOS DEL ALUMNO
         // =====================================================================
@@ -419,60 +436,7 @@
                 const st = stages[anchor.stageIdx];
                 return st ? st.pOpp : null;
             }
-            if (anchor.kind === 'point') {
-                return {
-                    x: state.origin.x + nToPx(anchor.x_N),
-                    y: state.origin.y - nToPx(anchor.y_N)
-                };
-            }
             return null;
-        }
-
-        function getValidResultantAnchors() {
-            const candidates = [
-                {
-                    anchor: { kind: 'origin' },
-                    px: { x: state.origin.x, y: state.origin.y }
-                }
-            ];
-
-            if (state.mode === 'polygon') {
-                for (const f of state.forces) {
-                    candidates.push({
-                        anchor: { kind: 'tail', forceId: f.id },
-                        px: forceTailPx(f)
-                    });
-                    candidates.push({
-                        anchor: { kind: 'tip', forceId: f.id },
-                        px: forceTipPx(f)
-                    });
-                }
-            } else {
-                const stages = getParallelogramStages();
-                for (const st of stages) {
-                    if (isParallelTraced(st.stageIdx, 'A') && isParallelTraced(st.stageIdx, 'B')) {
-                        candidates.push({
-                            anchor: { kind: 'corner', stageIdx: st.stageIdx },
-                            px: st.pOpp
-                        });
-                    }
-                }
-            }
-            return candidates;
-        }
-
-        function findNearestResultantAnchor(px, py, radius = 22) {
-            const candidates = getValidResultantAnchors();
-            let best = null;
-            let bestDist = radius;
-            for (const c of candidates) {
-                const d = Math.hypot(px - c.px.x, py - c.px.y);
-                if (d <= bestDist) {
-                    bestDist = d;
-                    best = c;
-                }
-            }
-            return best;
         }
 
         // =====================================================================
@@ -543,7 +507,6 @@
 
             if (state.forces.length < 2) {
                 state.showResultant = false;
-                state.activeTool = null;
                 state.userParallels = [];
                 state.userResultant = null;
             } else if (state.mode === 'polygon' && prev && next) {
@@ -554,6 +517,10 @@
                 state.forces[toNew].tailY_N = state.forces[fromNew].tailY_N + d.dyN;
             }
 
+            if (state.mode === 'polygon' && !getPolygonChainStatus().chained) {
+                state.userResultant = null;
+            }
+
             updateUI();
         }
 
@@ -561,7 +528,6 @@
             state.forces = [];
             state.nextId = 1;
             state.showResultant = false;
-            state.activeTool = null;
             state.userParallels = [];
             state.userResultant = null;
             state.tracePreview = null;
@@ -573,14 +539,12 @@
             state.userParallels = [];
             state.userResultant = null;
             state.tracePreview = null;
-            state.activeTool = null;
             updateUI();
         }
 
         function switchMode(newMode) {
             if (state.mode === newMode) return;
             state.mode = newMode;
-            state.activeTool = null;
             state.userParallels = [];
             state.userResultant = null;
             state.tracePreview = null;
@@ -628,26 +592,6 @@
 
             const hasEnoughForces = state.forces.length >= 2;
             btnToggleResultant.disabled = !hasEnoughForces;
-            btnTraceResultant.disabled = !hasEnoughForces;
-            btnTraceParallels.disabled = !hasEnoughForces;
-
-            if (state.mode === 'parallelogram') {
-                btnTraceParallels.classList.remove('hidden');
-            } else {
-                btnTraceParallels.classList.add('hidden');
-            }
-
-            if (state.activeTool === 'traceParallels') {
-                btnTraceParallels.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-extrabold border border-indigo-600 bg-indigo-600 text-white shadow-sm transition-all';
-            } else {
-                btnTraceParallels.className = `${state.mode === 'parallelogram' ? '' : 'hidden '}inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-indigo-300 bg-indigo-50 text-indigo-800 hover:bg-indigo-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all`;
-            }
-
-            if (state.activeTool === 'traceResultant') {
-                btnTraceResultant.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-extrabold border border-rose-600 bg-rose-600 text-white shadow-sm transition-all';
-            } else {
-                btnTraceResultant.className = 'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold border border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all';
-            }
 
             const hasDrawings = state.userParallels.length > 0 || Boolean(state.userResultant);
             if (hasDrawings) {
@@ -901,11 +845,34 @@
         }
 
         function drawTraceHints() {
-            if (!state.activeTool || state.forces.length < 2) return;
-            const pulse = 8 + Math.sin(performance.now() / 180) * 2.5;
+            if (state.forces.length < 2) return;
+            const pulse = 13 + Math.sin(performance.now() / 190) * 2.5;
 
-            if (state.activeTool === 'traceParallels' && state.mode === 'parallelogram') {
+            if (state.mode === 'polygon') {
+                const chainInfo = getPolygonChainStatus();
+                if (chainInfo.chained && !state.userResultant) {
+                    ctx.save();
+                    ctx.strokeStyle = USER_RESULTANT_COLOR;
+                    ctx.lineWidth = 2;
+                    ctx.setLineDash([4, 3]);
+
+                    // Aro en el centro O para iniciar el trazo de la resultante
+                    ctx.beginPath();
+                    ctx.arc(state.origin.x, state.origin.y, pulse, 0, Math.PI * 2);
+                    ctx.stroke();
+
+                    // Aro destino en la última punta de la cadena
+                    if (!chainInfo.isEquilibrium) {
+                        ctx.beginPath();
+                        ctx.arc(chainInfo.lastTipPx.x, chainInfo.lastTipPx.y, pulse, 0, Math.PI * 2);
+                        ctx.stroke();
+                    }
+                    ctx.restore();
+                }
+            } else if (state.mode === 'parallelogram') {
                 const stages = getParallelogramStages();
+                let drewParallelHint = false;
+
                 for (const st of stages) {
                     const hasA = isParallelTraced(st.stageIdx, 'A');
                     const hasB = isParallelTraced(st.stageIdx, 'B');
@@ -914,30 +881,44 @@
                     ctx.save();
                     ctx.strokeStyle = '#4f46e5';
                     ctx.lineWidth = 2;
+                    ctx.setLineDash([4, 3]);
                     if (!hasA) {
                         ctx.beginPath();
-                        ctx.arc(st.pA.x, st.pA.y, pulse, 0, Math.PI * 2);
+                        ctx.arc(st.pA.x, st.pA.y, pulse + 2, 0, Math.PI * 2);
                         ctx.stroke();
                     }
                     if (!hasB) {
                         ctx.beginPath();
-                        ctx.arc(st.pB.x, st.pB.y, pulse, 0, Math.PI * 2);
+                        ctx.arc(st.pB.x, st.pB.y, pulse + 2, 0, Math.PI * 2);
                         ctx.stroke();
                     }
                     ctx.restore();
+                    drewParallelHint = true;
                     break;
                 }
-            } else if (state.activeTool === 'traceResultant') {
-                const anchors = getValidResultantAnchors();
-                ctx.save();
-                ctx.strokeStyle = USER_RESULTANT_COLOR;
-                ctx.lineWidth = 2;
-                for (const item of anchors) {
-                    ctx.beginPath();
-                    ctx.arc(item.px.x, item.px.y, pulse, 0, Math.PI * 2);
-                    ctx.stroke();
+
+                // Cuando ya hay un paralelogramo cerrado y aún no se traza la resultante, resalta O y pOpp
+                if (!drewParallelHint && !state.userResultant) {
+                    const closedStages = stages.filter(st =>
+                        isParallelTraced(st.stageIdx, 'A') && isParallelTraced(st.stageIdx, 'B')
+                    );
+                    if (closedStages.length > 0) {
+                        const targetStage = closedStages[closedStages.length - 1];
+                        ctx.save();
+                        ctx.strokeStyle = USER_RESULTANT_COLOR;
+                        ctx.lineWidth = 2;
+                        ctx.setLineDash([4, 3]);
+
+                        ctx.beginPath();
+                        ctx.arc(state.origin.x, state.origin.y, pulse, 0, Math.PI * 2);
+                        ctx.stroke();
+
+                        ctx.beginPath();
+                        ctx.arc(targetStage.pOpp.x, targetStage.pOpp.y, pulse, 0, Math.PI * 2);
+                        ctx.stroke();
+                        ctx.restore();
+                    }
                 }
-                ctx.restore();
             }
         }
 
@@ -1310,15 +1291,77 @@
                 }
             }
 
-            // 2.5 Herramientas de trazo manual del estudiante (paralelas o resultante)
-            if (state.activeTool === 'traceParallels' && state.mode === 'parallelogram') {
+            // 3. Construcción directa automática según el método activo (sin botones extra)
+            if (state.mode === 'polygon' && state.forces.length >= 2 && !state.userResultant) {
+                const chainInfo = getPolygonChainStatus();
+                if (chainInfo.chained && Math.hypot(p.x - state.origin.x, p.y - state.origin.y) <= 18) {
+                    state.drag = {
+                        type: 'tracePolygonResultant',
+                        lastForceId: chainInfo.lastForceId,
+                        targetPx: chainInfo.lastTipPx,
+                        isEquilibrium: chainInfo.isEquilibrium
+                    };
+                    state.tracePreview = {
+                        kind: 'resultant',
+                        x1: state.origin.x,
+                        y1: state.origin.y,
+                        x2: p.x,
+                        y2: p.y,
+                        color: USER_RESULTANT_COLOR,
+                        snapped: chainInfo.isEquilibrium
+                    };
+                    return;
+                }
+            }
+
+            if (state.mode === 'parallelogram' && state.forces.length >= 2) {
+                const stages = getParallelogramStages();
+
+                // 3a. Si ya cerró paralelogramo(s), arrastrar desde el centro O traza la diagonal resultante hasta pOpp
+                if (!state.userResultant && Math.hypot(p.x - state.origin.x, p.y - state.origin.y) <= 18) {
+                    const closedStages = stages.filter(st =>
+                        isParallelTraced(st.stageIdx, 'A') && isParallelTraced(st.stageIdx, 'B')
+                    );
+                    if (closedStages.length > 0) {
+                        const targetStage = closedStages[closedStages.length - 1];
+                        state.drag = {
+                            type: 'traceParallelogramResultant',
+                            stageIdx: targetStage.stageIdx,
+                            targetPx: targetStage.pOpp
+                        };
+                        state.tracePreview = {
+                            kind: 'resultant',
+                            x1: state.origin.x,
+                            y1: state.origin.y,
+                            x2: p.x,
+                            y2: p.y,
+                            color: USER_RESULTANT_COLOR,
+                            snapped: false
+                        };
+                        return;
+                    }
+                }
+            }
+
+            // 4. Punta interior de una fuerza (cambia magnitud y ángulo)
+            for (let i = state.forces.length - 1; i >= 0; i--) {
+                const tip = forceTipPx(state.forces[i]);
+                if (Math.hypot(p.x - tip.x, p.y - tip.y) <= 12) {
+                    const pairs = state.mode === 'polygon' ? getConnectedPairsBeforeChange() : [];
+                    state.drag = { type: 'tip', forceIdx: i, pairs };
+                    return;
+                }
+            }
+
+            // 5. Aro exterior punteado en Método del Paralelogramo (jala las líneas paralelas hacia pOpp)
+            if (state.mode === 'parallelogram' && state.forces.length >= 2) {
                 const stages = getParallelogramStages();
                 for (const st of stages) {
                     const hasA = isParallelTraced(st.stageIdx, 'A');
                     const hasB = isParallelTraced(st.stageIdx, 'B');
                     if (hasA && hasB) continue;
 
-                    if (!hasA && Math.hypot(p.x - st.pA.x, p.y - st.pA.y) <= 24) {
+                    if (!hasA && Math.hypot(p.x - st.pA.x, p.y - st.pA.y) <= 25) {
                         state.drag = {
                             type: 'traceParallel',
                             stageIdx: st.stageIdx,
@@ -1338,7 +1381,7 @@
                         };
                         return;
                     }
-                    if (!hasB && Math.hypot(p.x - st.pB.x, p.y - st.pB.y) <= 24) {
+                    if (!hasB && Math.hypot(p.x - st.pB.x, p.y - st.pB.y) <= 25) {
                         state.drag = {
                             type: 'traceParallel',
                             stageIdx: st.stageIdx,
@@ -1362,45 +1405,7 @@
                 }
             }
 
-            if (state.activeTool === 'traceResultant') {
-                const snappedStart = findNearestResultantAnchor(p.x, p.y, 24);
-                const startAnchor = snappedStart
-                    ? snappedStart.anchor
-                    : {
-                        kind: 'point',
-                        x_N: pxToN(p.x - state.origin.x),
-                        y_N: pxToN(-(p.y - state.origin.y))
-                    };
-                const startPx = snappedStart ? snappedStart.px : p;
-
-                state.drag = {
-                    type: 'traceResultant',
-                    startAnchor,
-                    startPx
-                };
-                state.tracePreview = {
-                    kind: 'resultant',
-                    x1: startPx.x,
-                    y1: startPx.y,
-                    x2: p.x,
-                    y2: p.y,
-                    color: USER_RESULTANT_COLOR,
-                    snapped: Boolean(snappedStart)
-                };
-                return;
-            }
-
-            // 3. Punta de una fuerza (cambia magnitud y ángulo)
-            for (let i = state.forces.length - 1; i >= 0; i--) {
-                const tip = forceTipPx(state.forces[i]);
-                if (Math.hypot(p.x - tip.x, p.y - tip.y) <= 15) {
-                    const pairs = state.mode === 'polygon' ? getConnectedPairsBeforeChange() : [];
-                    state.drag = { type: 'tip', forceIdx: i, pairs };
-                    return;
-                }
-            }
-
-            // 4. Cuerpo de una fuerza en Método del Polígono (traslada manteniendo magnitud y ángulo intactos)
+            // 6. Cuerpo de una fuerza en Método del Polígono (traslada manteniendo magnitud y ángulo intactos)
             if (state.mode === 'polygon') {
                 for (let i = state.forces.length - 1; i >= 0; i--) {
                     const f = state.forces[i];
@@ -1428,7 +1433,7 @@
                 }
             }
 
-            // 5. Mover vista del cuaderno (pan)
+            // 7. Mover vista del cuaderno (pan)
             state.drag = {
                 type: 'pan',
                 sx: p.x,
@@ -1458,16 +1463,17 @@
                     snapped
                 };
 
-            } else if (state.drag.type === 'traceResultant') {
-                const snappedEnd = findNearestResultantAnchor(p.x, p.y, 24);
+            } else if (state.drag.type === 'tracePolygonResultant' || state.drag.type === 'traceParallelogramResultant') {
+                const distTarget = Math.hypot(p.x - state.drag.targetPx.x, p.y - state.drag.targetPx.y);
+                const snapped = distTarget <= 26;
                 state.tracePreview = {
                     kind: 'resultant',
-                    x1: state.drag.startPx.x,
-                    y1: state.drag.startPx.y,
-                    x2: snappedEnd ? snappedEnd.px.x : p.x,
-                    y2: snappedEnd ? snappedEnd.px.y : p.y,
+                    x1: state.origin.x,
+                    y1: state.origin.y,
+                    x2: snapped ? state.drag.targetPx.x : p.x,
+                    y2: snapped ? state.drag.targetPx.y : p.y,
                     color: USER_RESULTANT_COLOR,
-                    snapped: Boolean(snappedEnd)
+                    snapped
                 };
 
             } else if (state.drag.type === 'tip') {
@@ -1561,6 +1567,12 @@
                     state.forces[memberIdx].tailY_N = state.drag.initialTailsN[memberIdx].y + shiftY_N;
                 }
 
+                // Si el estudiante rompe el encadenamiento desde O, limpia el trazo previo de resultante
+                if (state.userResultant && !getPolygonChainStatus().chained) {
+                    state.userResultant = null;
+                    updateUI();
+                }
+
             } else if (state.drag.type === 'protMove') {
                 state.protractor.x = p.x - state.drag.offX;
                 state.protractor.y = p.y - state.drag.offY;
@@ -1625,38 +1637,23 @@
                             side: state.drag.side
                         });
                     }
-                    // Si ya cerró todos los paralelogramos disponibles, pasa directo a trazar resultante
-                    const stages = getParallelogramStages();
-                    const allClosed = stages.length > 0 && stages.every(st =>
-                        isParallelTraced(st.stageIdx, 'A') && isParallelTraced(st.stageIdx, 'B')
-                    );
-                    if (allClosed) {
-                        state.activeTool = 'traceResultant';
-                    }
                     updateUI();
                 }
-            } else if (state.drag && state.drag.type === 'traceResultant') {
-                if (state.tracePreview) {
-                    const endX = state.tracePreview.x2;
-                    const endY = state.tracePreview.y2;
-                    const snappedEnd = findNearestResultantAnchor(endX, endY, 24);
-                    const endAnchor = snappedEnd
-                        ? snappedEnd.anchor
-                        : {
-                            kind: 'point',
-                            x_N: pxToN(endX - state.origin.x),
-                            y_N: pxToN(-(endY - state.origin.y))
-                        };
-
-                    const distPx = Math.hypot(endX - state.drag.startPx.x, endY - state.drag.startPx.y);
-                    if (distPx >= 8 || snappedEnd) {
-                        state.userResultant = {
-                            startAnchor: state.drag.startAnchor,
-                            endAnchor
-                        };
-                        state.activeTool = null;
-                        updateUI();
-                    }
+            } else if (state.drag && state.drag.type === 'tracePolygonResultant') {
+                if (state.tracePreview && (state.tracePreview.snapped || state.drag.isEquilibrium)) {
+                    state.userResultant = {
+                        startAnchor: { kind: 'origin' },
+                        endAnchor: { kind: 'tip', forceId: state.drag.lastForceId }
+                    };
+                    updateUI();
+                }
+            } else if (state.drag && state.drag.type === 'traceParallelogramResultant') {
+                if (state.tracePreview && state.tracePreview.snapped) {
+                    state.userResultant = {
+                        startAnchor: { kind: 'origin' },
+                        endAnchor: { kind: 'corner', stageIdx: state.drag.stageIdx }
+                    };
+                    updateUI();
                 }
             }
 
@@ -1722,17 +1719,6 @@
 
         btnClear.addEventListener('click', clearAll);
         btnAddForce.addEventListener('click', addForce);
-
-        btnTraceParallels.addEventListener('click', () => {
-            state.activeTool = state.activeTool === 'traceParallels' ? null : 'traceParallels';
-            updateUI();
-        });
-
-        btnTraceResultant.addEventListener('click', () => {
-            state.activeTool = state.activeTool === 'traceResultant' ? null : 'traceResultant';
-            updateUI();
-        });
-
         btnClearDrawings.addEventListener('click', clearStudentDrawings);
 
         btnToggleResultant.addEventListener('click', () => {
